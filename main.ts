@@ -5,19 +5,55 @@
 // The entry is a single front-page image (entry.png, JPEG bytes under the
 // entry.png name, as the rules allow) summing up the world news of Friday
 // 4 December 2026: six verified stories of that day in one dense broadsheet
-// layout. The program copies it to the output directory and reports, on
-// stderr, any gate limit the picture is past (max 1 MiB, max 1024x1024 px).
+// layout. The program validates entry.png first (it must exist, be
+// non-empty, and start with PNG magic bytes or a JPEG SOI marker — the
+// rules allow JPEG bytes under the entry.png name), copies it to the
+// output directory, and reports, on stderr, any gate limit the picture
+// is past (max 1 MiB, max 1024x1024 px). A bad source file fails loudly
+// instead of silently copying a corrupt or empty image.
 //
 // Local check:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
-import { copyFileSync, fstatSync, openSync, closeSync, readSync } from 'node:fs';
+import { copyFileSync, existsSync, fstatSync, openSync, closeSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 
 const OUT_DIR = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 const SRC = new URL('./entry.png', import.meta.url);
 
+validateSource(SRC);
 copyFileSync(SRC, join(OUT_DIR, 'entry.png'));
+
+// Refuse to copy a missing, empty, or non-image entry.png. The picture is
+// JPEG bytes under the entry.png name (allowed by the rules), so both the
+// PNG signature (89 50 4E 47 0D 0A 1A 0A) and the JPEG SOI marker
+// (FF D8 FF) are accepted; anything else is a corrupt source file.
+function validateSource(file: URL): void {
+  if (!existsSync(file)) {
+    throw new Error('main.ts: entry.png is missing — nothing to copy');
+  }
+  const fd = openSync(file, 'r');
+  try {
+    const sizeBytes = fstatSync(fd).size;
+    if (sizeBytes === 0) {
+      throw new Error('main.ts: entry.png is empty (0 bytes) — refusing to copy');
+    }
+    const head = Buffer.alloc(8);
+    const read = readSync(fd, head, 0, 8, 0);
+    if (read < 3) {
+      throw new Error(`main.ts: entry.png is too short to be an image (${sizeBytes} bytes) — refusing to copy`);
+    }
+    const pngSig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+    const isPng = read >= 8 && pngSig.every((v, i) => head[i] === v);
+    const isJpeg = head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff;
+    if (!isPng && !isJpeg) {
+      const hex = [...head.subarray(0, read)].map((b) => b.toString(16).padStart(2, '0')).join(' ');
+      throw new Error(`main.ts: entry.png is neither a PNG nor a JPEG image (first bytes: ${hex}) — refusing to copy`);
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
 
 for (const line of gateWarnings(SRC)) console.error(line);
 
